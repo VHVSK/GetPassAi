@@ -25,7 +25,7 @@
 // The server refuses a challenge or a proof twice (one-shot state) and
 // aborts on A % N == 0 / B % N == 0 with a real integer comparison —
 // the thinbus library compared a BigInteger object with === 0, which
-// never fires (see srp-review-2026-11-25.md).
+// never fires.
 
 declare(strict_types=1);
 

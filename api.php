@@ -47,26 +47,89 @@ function valid_b64(string $s, int $maxLen, int $maxBytes): bool
     return $d !== false && strlen($d) <= $maxBytes;
 }
 
+/**
+ * Stable fake salt + verifier for a username that does not exist, so
+ * srp_challenge answers the same way every time and cannot be used to find
+ * out which usernames are registered. Derived with HMAC from a server secret
+ * (SERVER_SECRET in config.php, or the database credentials if it is absent).
+ * The verifier is any value in 1..N-1 built without a modular exponentiation,
+ * so the unknown-user path takes the same time as a real one.
+ */
+function fake_srp_credentials(string $username): array
+{
+    $cfg = $GLOBALS['config'];
+    $secret = (string) ($cfg['SERVER_SECRET'] ?? '');
+    if ($secret === '') {
+        $secret = hash('sha256', ($cfg['DB_HOST'] ?? '') . '|' . ($cfg['DB_NAME'] ?? '')
+            . '|' . ($cfg['DB_USER'] ?? '') . '|' . ($cfg['DB_PASS'] ?? ''), true);
+    }
+    $salt = bin2hex(substr(hash_hmac('sha256', 'salt:' . $username, $secret, true), 0, 16));
+    $p = srp_params('sha256');
+    $bytes = '';
+    for ($i = 0; $i < $p['N_bytes'] / 32; $i++) {
+        $bytes .= hash_hmac('sha256', 'verifier:' . $i . ':' . $username, $secret, true);
+    }
+    $v = srp_bn_mod(srp_bn_from_bytes($bytes), srp_bn_from_hex($p['N']));
+    if (srp_bn_is_zero($v)) {
+        $v = srp_bn_from_dec('1');
+    }
+    return [$salt, bin2hex(srp_bn_to_bytes($v, $p['N_bytes']))];
+}
+
+const REGISTER_MARK = '#register'; // not a valid username, so it cannot collide with a real one
+
+/**
+ * Online-guessing limits within 15 minutes:
+ *  - 5 failures for the same username from the same IP,
+ *  - 20 failures from one IP across all usernames (password spraying),
+ *  - 100 failures for one username from anywhere (distributed guessing).
+ * A stranger can no longer lock the owner out with 5 requests from another IP.
+ */
 function too_many_attempts(string $ip, string $username): bool
 {
     $stmt = db()->prepare(
-        'SELECT COUNT(*) FROM login_attempts
-         WHERE attempted_at > (NOW() - INTERVAL 15 MINUTE) AND (ip = :ip OR username = :u)'
+        'SELECT
+            COALESCE(SUM(ip = :ip AND username = :u), 0) AS pair_n,
+            COALESCE(SUM(ip = :ip2), 0) AS ip_n,
+            COALESCE(SUM(username = :u2), 0) AS user_n
+         FROM login_attempts
+         WHERE attempted_at > (NOW() - INTERVAL 15 MINUTE) AND username <> :mark'
     );
-    $stmt->execute([':ip' => $ip, ':u' => $username]);
-    return ((int) $stmt->fetchColumn()) >= 5;
+    $stmt->execute([':ip' => $ip, ':u' => $username, ':ip2' => $ip, ':u2' => $username, ':mark' => REGISTER_MARK]);
+    $row = $stmt->fetch();
+    return (int) $row['pair_n'] >= 5 || (int) $row['ip_n'] >= 20 || (int) $row['user_n'] >= 100;
+}
+
+/** Old rows are useless: drop them now and then (about 1 call in 50). */
+function prune_attempts(): void
+{
+    if (random_int(1, 50) === 1) {
+        db()->exec('DELETE FROM login_attempts WHERE attempted_at < (NOW() - INTERVAL 1 DAY)');
+    }
 }
 
 function record_failed_login(string $ip, string $username): void
 {
     $stmt = db()->prepare('INSERT INTO login_attempts (ip, username) VALUES (:ip, :u)');
     $stmt->execute([':ip' => $ip, ':u' => $username]);
+    prune_attempts();
 }
 
 function clear_failed_logins(string $ip, string $username): void
 {
     $stmt = db()->prepare('DELETE FROM login_attempts WHERE ip = :ip AND username = :u');
     $stmt->execute([':ip' => $ip, ':u' => $username]);
+}
+
+/** At most 5 new accounts per hour from one IP. */
+function too_many_registrations(string $ip): bool
+{
+    $stmt = db()->prepare(
+        'SELECT COUNT(*) FROM login_attempts
+         WHERE attempted_at > (NOW() - INTERVAL 1 HOUR) AND ip = :ip AND username = :mark'
+    );
+    $stmt->execute([':ip' => $ip, ':mark' => REGISTER_MARK]);
+    return ((int) $stmt->fetchColumn()) >= 5;
 }
 
 try {
@@ -97,15 +160,28 @@ try {
         if (srp_bn_is_zero($v) || srp_bn_cmp($v, $N) >= 0) {
             json_response(['ok' => false, 'error' => 'Invalid SRP registration data.'], 400);
         }
+        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        if (too_many_registrations($ip)) {
+            json_response(['ok' => false, 'error' => 'Too many new accounts from your address. Please try again later.'], 429);
+        }
         $stmt = db()->prepare('SELECT id FROM users WHERE username = :u LIMIT 1');
         $stmt->execute([':u' => $username]);
         if ($stmt->fetch()) {
             json_response(['ok' => false, 'error' => 'This username is already taken.'], 409);
         }
-        $stmt = db()->prepare(
-            'INSERT INTO users (username, srp_salt, srp_verifier) VALUES (:u, :s, :v)'
-        );
-        $stmt->execute([':u' => $username, ':s' => $salt, ':v' => $verifier]);
+        try {
+            $stmt = db()->prepare(
+                'INSERT INTO users (username, srp_salt, srp_verifier) VALUES (:u, :s, :v)'
+            );
+            $stmt->execute([':u' => $username, ':s' => $salt, ':v' => $verifier]);
+        } catch (PDOException $e) {
+            // Two requests for the same name at once: the UNIQUE key wins.
+            if ($e->getCode() === '23000') {
+                json_response(['ok' => false, 'error' => 'This username is already taken.'], 409);
+            }
+            throw $e;
+        }
+        record_failed_login($ip, REGISTER_MARK);
         json_response(['ok' => true], 201);
     }
 
@@ -129,10 +205,9 @@ try {
             $salt = (string) $row['srp_salt'];
             $verifier = (string) $row['srp_verifier'];
         } else {
-            // Unknown user: random values, same shape of response.
-            $salt = bin2hex(random_bytes(16));
-            $x = srp_bn_from_bytes(random_bytes(32));
-            $verifier = srp_compute_verifier(srp_bn_to_hex($x), srp_params('sha256'));
+            // Unknown user: values derived from the username with a server secret,
+            // so repeated requests return the same salt, like for a real user.
+            [$salt, $verifier] = fake_srp_credentials($username);
         }
         $p = srp_params('sha256');
         $server = new SrpServer($p);
@@ -180,6 +255,7 @@ try {
             json_response(['ok' => false, 'error' => 'Wrong username or password.'], 401);
         }
         session_regenerate_id(true);
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32)); // fresh token for the signed-in session
         $_SESSION['user_id'] = (int) $row['id'];
         $_SESSION['username'] = (string) $row['username'];
         clear_failed_logins($ip, $username);

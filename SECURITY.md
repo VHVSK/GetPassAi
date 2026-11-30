@@ -39,6 +39,7 @@ If private vulnerability reporting is not available for some reason, open an iss
 
 These are documented limitations, not surprises — please do not report them as vulnerabilities:
 
-- The server currently sees the site password at sign-in (SRP is planned; see the security plan in this repo).
+- If the database leaks, weak site passwords can be guessed offline (each guess costs a full PBKDF2 run with 600,000 iterations). Use a long password.
+- A compromised server cannot read entries, but it can hide, delete, duplicate or roll back individual entries (restore an older version) and the browser will not notice. Detecting this would need a signed list of entries; it is not implemented.
 - There is no account recovery yet — a forgotten site password means a lost vault.
 - The service has not been independently audited yet.

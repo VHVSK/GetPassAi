@@ -16,4 +16,9 @@ return [
     // After everyone has registered, set it to false so no stranger
     // can create an account on your site.
     'ALLOW_REGISTRATION' => true,
+
+    // Optional: a long random string (for example `php -r "echo bin2hex(random_bytes(32));"`).
+    // Used so that sign-in does not reveal which usernames exist.
+    // If you leave it out, a value derived from the database settings is used.
+    // 'SERVER_SECRET' => '',
 ];

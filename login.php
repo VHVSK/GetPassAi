@@ -7,12 +7,19 @@
 declare(strict_types=1);
 require __DIR__ . '/common.php';
 
-if (current_user()) {
-    header('Location: vault.php');
-    exit;
-}
 $registered = isset($_GET['registered']);
 $needLogin = isset($_GET['need_login']);
+if (current_user()) {
+    if (!$needLogin) {
+        header('Location: vault.php');
+        exit;
+    }
+    // The tab has no encryption key (sessionStorage is per tab) but the PHP
+    // session is alive: end it, otherwise login.php <-> vault.php loops forever.
+    unset($_SESSION['user_id'], $_SESSION['username'], $_SESSION['srp']);
+    session_regenerate_id(true);
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
 page_head('Sign in', 'login');
 ?>
 <main class="wrap">

@@ -6,9 +6,12 @@
  *    leaves the browser. The browser proves it knows the password (M1),
  *    the server proves itself back (M2). Registration sends only a salt
  *    and a verifier — no password, no password hash.
- *  - Site password -> encryption key (PBKDF2-SHA256, 600,000 iterations,
- *    the SRP salt — the same salt the server returns with the challenge).
- *    The key lives ONLY in the sessionStorage of the current tab: close
+ *  - Site password -> root key (PBKDF2-SHA256, 600,000 iterations, the SRP
+ *    salt — the same salt the server returns with the challenge). HKDF then
+ *    splits the root key into two independent secrets: the SRP secret (used
+ *    in place of the password, so the stored verifier is protected by the
+ *    slow PBKDF2 too) and the AES-256 vault key.
+ *    The vault key lives ONLY in the sessionStorage of the current tab: close
  *    the tab and the key is gone — you have to sign in again (the browser
  *    will fill in the username and password).
  *  - Every entry is encrypted separately: AES-256-GCM, random salt (16 bytes,
@@ -55,22 +58,40 @@ function hexToBytes(hex) {
   for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
   return out;
 }
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 /* ---------- cryptography ---------- */
-/* The salt is the SRP salt (hex, 16 bytes) — the same salt the server
- * returns with the challenge. It is public, not secret. */
-async function deriveMasterKey(password, saltHex) {
-  const baseKey = await crypto.subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveKey']);
+/* One slow KDF feeds everything:
+ *   root       = PBKDF2-SHA256(password, SRP salt, 600,000 iterations)
+ *   SRP secret = HKDF(root, info "getpassai-srp-v2")  -> used instead of the
+ *                password in SRP, so the server-side verifier is only as
+ *                cheap to attack as the full PBKDF2 (never a fast hash).
+ *   AES key    = HKDF(root, info "getpassai-enc-v2")  -> encrypts the vault.
+ * The two HKDF outputs are independent: the verifier reveals nothing about
+ * the AES key. The salt is the SRP salt (hex, 16 bytes) — public, not secret. */
+async function deriveKeys(password, saltHex) {
+  const baseKey = await crypto.subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const rootBits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: hexToBytes(saltHex), iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    baseKey,
+    256
+  );
+  const root = await crypto.subtle.importKey('raw', rootBits, 'HKDF', false, ['deriveBits', 'deriveKey']);
+  const hkdf = (info) => ({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: te.encode(info) });
+  const srpBits = await crypto.subtle.deriveBits(hkdf('getpassai-srp-v2'), root, 256);
   // extractable: true — the raw key bytes must be saved to sessionStorage
   // before moving to vault.php. Key bytes are not the password; without the site password
   // a new key cannot be derived, and sessionStorage lives only in the tab.
-  return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: hexToBytes(saltHex), iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
-    baseKey,
+  const masterKey = await crypto.subtle.deriveKey(
+    hkdf('getpassai-enc-v2'),
+    root,
     { name: 'AES-GCM', length: 256 },
     true,
     ['encrypt', 'decrypt']
   );
+  return { srpSecret: bytesToHex(new Uint8Array(srpBits)), masterKey };
 }
 
 async function encryptEntry(masterKey, obj) {
@@ -179,9 +200,9 @@ async function handleLogin(e) {
     showStatus('Contacting the server…');
     const { salt, B } = await api('srp_challenge', { method: 'POST', body: { username, csrf_token: csrfToken() } });
     showStatus('Deriving the encryption key… (this takes a few seconds)');
-    const masterKey = await deriveMasterKey(password, salt);
+    const { srpSecret, masterKey } = await deriveKeys(password, salt);
     const raw = await crypto.subtle.exportKey('raw', masterKey);
-    const client = new SrpClient(username, password, salt);
+    const client = new SrpClient(username, srpSecret, salt);
     const A = await client.step1();
     await client.setChallenge(B);
     const M1 = await client.computeM1();
@@ -216,8 +237,11 @@ async function handleRegister(e) {
     if (!window.crypto?.subtle) throw new Error('This browser does not support WebCrypto. HTTPS or localhost is required.');
     if (typeof SrpClient === 'undefined') throw new Error('SRP client failed to load. Please refresh the page.');
     const salt = SrpClient.randomSaltHex();
-    const client = new SrpClient(username, password, salt);
+    showStatus('Deriving the keys… (this takes a few seconds)');
+    const { srpSecret } = await deriveKeys(password, salt);
+    const client = new SrpClient(username, srpSecret, salt);
     const verifier = await client.computeVerifier();
+    showStatus('Creating the account…');
     await api('srp_register', {
       method: 'POST',
       body: { username, salt, verifier, csrf_token: csrfToken() },
@@ -233,6 +257,16 @@ async function handleRegister(e) {
 let masterKey = null;
 let entries = []; // decrypted: {id, service, login, password, note, created_at}
 
+/* The tab has no usable key: end the PHP session too, so the session and the
+ * key always end together (otherwise the server thinks we are still signed in). */
+async function restartSignIn() {
+  sessionStorage.removeItem(KEY_STORAGE);
+  try {
+    await api('logout', { method: 'POST', body: { csrf_token: csrfToken() } });
+  } catch (e) { /* login.php?need_login=1 ends the session as well */ }
+  location.href = 'login.php?need_login=1';
+}
+
 async function initVault() {
   if (!window.crypto?.subtle) {
     $('#crypto-warning').hidden = false;
@@ -242,14 +276,13 @@ async function initVault() {
   const rawB64 = sessionStorage.getItem(KEY_STORAGE);
   if (!rawB64) {
     // The key lives only in the tab. No key — sign in again.
-    location.href = 'login.php?need_login=1';
+    await restartSignIn();
     return;
   }
   try {
     masterKey = await crypto.subtle.importKey('raw', b64decode(rawB64), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   } catch (e) {
-    sessionStorage.removeItem(KEY_STORAGE);
-    location.href = 'login.php?need_login=1';
+    await restartSignIn();
     return;
   }
   bindVaultUI();
@@ -276,9 +309,14 @@ function bindVaultUI() {
 
 function generatePassword(len) {
   const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789!@#$%&*';
-  const rnd = randomBytes(len);
+  // Rejection sampling: bytes >= limit are dropped, so every character is equally likely.
+  const limit = 256 - (256 % chars.length);
   let out = '';
-  for (let i = 0; i < len; i++) out += chars[rnd[i] % chars.length];
+  while (out.length < len) {
+    for (const b of randomBytes(len * 2)) {
+      if (b < limit && out.length < len) out += chars[b % chars.length];
+    }
+  }
   return out;
 }
 
@@ -287,7 +325,7 @@ async function handleLogout() {
   sessionStorage.removeItem(KEY_STORAGE);
   try {
     await api('logout', { method: 'POST', body: { csrf_token: csrfToken() } });
-  } catch (e) { /* the session will be destroyed via logout.php anyway */ }
+  } catch (e) { /* login.php?need_login=1 ends the session as well */ }
   location.href = 'login.php';
 }
 

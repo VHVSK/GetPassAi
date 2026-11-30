@@ -34,6 +34,31 @@ The password travels only inside the device: browser → clipboard → app.
   never sees the site password), and there is no account recovery yet
   (phase 4).
 
+## 2026-11-30 update (key derivation v2)
+
+- The SRP secret and the AES vault key are now both derived from one
+  PBKDF2 run through HKDF (see "How it is safe"). Before, the SRP
+  verifier came from a fast SHA-256, which made offline guessing cheap
+  after a database leak.
+- Sign-in no longer reveals whether a username exists (the fake salt for
+  unknown names is stable). Optional `SERVER_SECRET` in `config.php`
+  (see `config.php.example`).
+- **Breaking change:** accounts and entries created before this update
+  cannot sign in and their entries cannot be decrypted. Delete the old
+  accounts (`DELETE FROM users;` — entries go with them) and register again.
+- Fixed a redirect loop between `login.php` and `vault.php` when the PHP
+  session was alive but the tab had no key.
+- Sign-in limits (15 minutes): 5 failures per username+IP, 20 per IP,
+  100 per username — a stranger can no longer lock the owner out. Old
+  attempt rows are cleaned up automatically. Sign-ups are limited to
+  5 per hour per IP.
+- `logout.php` now signs out only on POST with the CSRF token. The CSRF
+  token is renewed at sign-in. A duplicate username in a race returns 409
+  instead of 500. The password generator no longer has modulo bias.
+- The HTTPS redirect is skipped only when both the peer address and the
+  `Host` header are localhost (behind a reverse proxy on the same machine
+  everyone used to look "local").
+
 ## How it is safe (threat model)
 
 - **The server stores only ciphertext.** Service names, usernames and
@@ -42,7 +67,11 @@ The password travels only inside the device: browser → clipboard → app.
   (base64). A hosting admin, or anyone who gets the database, will see
   only unreadable strings.
 - **The encryption key is derived in the browser** from the site password
-  (PBKDF2-SHA256, 600,000 iterations, per-user salt). The key lives only
+  (PBKDF2-SHA256, 600,000 iterations, per-user salt, then split with HKDF
+  into two independent secrets: one for SRP sign-in and one for the AES-256
+  vault key). Because the SRP verifier on the server is built from the slow
+  PBKDF2 output, a leaked database cannot be attacked with a fast hash.
+  The vault key lives only
   in the `sessionStorage` of the current tab: close the tab and the key
   is gone — you have to sign in again (the browser will fill in the
   username and password).
@@ -58,11 +87,12 @@ The password travels only inside the device: browser → clipboard → app.
 
 Honest limitations (important to understand):
 
-- The site password **is sent to the server** (over HTTPS) at sign-in —
-  the server checks its hash (Argon2id or bcrypt). The server never
-  stores or logs the plain-text password, but during sign-in it passes
-  through the server. This is the ordinary "username + password" scheme,
-  not full zero-knowledge like SRP.
+- The site password **never reaches the server**: sign-in uses SRP-6a
+  (see `srp.php` and `assets/srp.js`). The server stores only a salt and
+  a verifier, and the sign-in answer does not reveal whether a username
+  exists. If the database leaks, an attacker can still try to guess weak
+  passwords offline (each guess costs a full PBKDF2 run), so choose a long
+  password.
 - **If you forget the site password, the entries cannot be recovered.**
   The server cannot reset the password and decrypt the data. Remember
   the password and save it in the browser.
@@ -82,11 +112,14 @@ login.php            — sign-in page
 register.php         — registration page
 logout.php           — sign-out
 vault.php            — vault page (search, list, add entry)
-api.php              — JSON API: salt, register, login, logout, list, save, delete
+api.php              — JSON API: SRP register/challenge/verify, logout, list, save, delete
 common.php           — session, database (PDO), CSRF, security headers
+srp.php              — SRP-6a (server side)
 config.php.example   — example settings (copy to config.php)
 schema.sql           — database schema (users, vault_entries, login_attempts)
-assets/app.js        — browser logic: WebCrypto, search, copying
+migrate-srp.sql      — one-off migration of an old (pre-SRP) database
+assets/app.js        — browser logic: key derivation, WebCrypto, search, copying
+assets/srp.js        — SRP-6a (browser side)
 assets/style.css     — styling (mobile-friendly)
 README.md            — this file
 ```

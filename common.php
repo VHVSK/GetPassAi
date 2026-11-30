@@ -12,10 +12,11 @@ if (!file_exists($configFile)) {
 }
 $config = require $configFile;
 
-// Is this a local run (for testing with php -S)?
+// Is this a local run (for testing with php -S)? Both must agree: a loopback
+// peer address alone is not enough, because behind a reverse proxy on the same
+// machine every visitor looks like 127.0.0.1.
 $isLocal = in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true)
-    || ($_SERVER['HTTP_HOST'] ?? '') === 'localhost'
-    || str_starts_with($_SERVER['HTTP_HOST'] ?? '', 'localhost:');
+    && preg_match('/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i', $_SERVER['HTTP_HOST'] ?? '') === 1;
 $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
     || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
 
