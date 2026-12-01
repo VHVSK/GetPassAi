@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768 768">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="70%">
+      <stop offset="0" stop-color="#101040"/>
+      <stop offset="1" stop-color="#080822"/>
+    </radialGradient>
+    <linearGradient id="neon" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#2ee6f6"/>
+      <stop offset="1" stop-color="#0ea5ee"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+    <g id="lock" fill="none" stroke="url(#neon)">
+      <path d="M270 330V281a114 114 0 0 1 228 0v49" stroke-width="46"/>
+      <rect x="215" y="367" width="338" height="250" rx="52" stroke-width="30"/>
+      <circle cx="384" cy="490" r="29" stroke-width="16"/>
+    </g>
+  </defs>
+  <rect width="768" height="768" rx="170" fill="url(#bg)"/>
+  <use href="#lock" filter="url(#glow)" opacity="0.8"/>
+  <use href="#lock"/>
+</svg>

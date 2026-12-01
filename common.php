@@ -136,6 +136,11 @@ function page_head(string $title, string $page, string $extraHead = ''): void
         . '<meta name="viewport" content="width=device-width, initial-scale=1">' . "\n"
         . '<meta name="csrf-token" content="' . h($token) . '">' . "\n"
         . '<title>' . h($title) . (str_starts_with($title, 'GetPassAi') ? '' : ' — GetPassAi') . '</title>' . "\n"
+        . '<link rel="icon" href="/favicon.ico" sizes="32x32">' . "\n"
+        . '<link rel="icon" href="/favicon.svg" type="image/svg+xml">' . "\n"
+        . '<link rel="apple-touch-icon" href="/apple-touch-icon.png">' . "\n"
+        . '<link rel="manifest" href="/site.webmanifest">' . "\n"
+        . '<meta name="theme-color" content="#080822">' . "\n"
         . $extraHead
         . '<link rel="stylesheet" href="assets/style.css">' . "\n"
         . '</head>' . "\n"
