@@ -20,8 +20,9 @@
  *  - The password is NEVER printed to the console and never written to localStorage.
  *
  * Copying: the password goes browser -> clipboard -> app.
- * The clipboard is cleared automatically after COPY_CLEAR_SECONDS or when the
- * tab is closed/left (pagehide). We deliberately do NOT clear it when the tab
+ * After COPY_CLEAR_SECONDS or when the tab is closed/left (pagehide) the app
+ * only TRIES to overwrite the clipboard with an empty string; the browser may
+ * refuse, and Windows clipboard history/sync is not affected. We deliberately do NOT clear it when the tab
  * is merely hidden (visibilitychange): the assistant copies the password,
  * switches to the remote-access tab and pastes it — that takes time.
  */
@@ -155,18 +156,32 @@ function showStatus(msg) {
 let clearTimer = null;
 function scheduleClipboardClear() {
   clearTimeout(clearTimer);
-  clearTimer = setTimeout(clearClipboard, COPY_CLEAR_SECONDS * 1000);
+  clearTimer = setTimeout(async () => {
+    if (!(await clearClipboard())) {
+      toast('Could not clear the clipboard automatically. Copy something harmless or use "Clear clipboard".');
+    }
+  }, COPY_CLEAR_SECONDS * 1000);
 }
+// Only tries to overwrite the current clipboard with an empty string; the browser
+// may refuse (e.g. tab not focused). It does not touch Windows clipboard history.
+// Returns true only if the write was accepted.
 async function clearClipboard() {
-  try { await navigator.clipboard.writeText(''); } catch (e) { /* ignore */ }
+  try {
+    await navigator.clipboard.writeText('');
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 // Clear only when the page is left/closed (pagehide),
 // NOT when the tab is merely hidden — the assistant switches between tabs.
 window.addEventListener('pagehide', () => { clearClipboard(); });
 
 async function copyText(text) {
+  let ok = false;
   try {
     await navigator.clipboard.writeText(text);
+    ok = true;
   } catch (e) {
     // Fallback for browsers without the Clipboard API.
     const ta = document.createElement('textarea');
@@ -175,10 +190,11 @@ async function copyText(text) {
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
+    try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
     ta.remove();
   }
-  scheduleClipboardClear();
+  if (ok) scheduleClipboardClear();
+  return ok;
 }
 
 /* ---------- sign-in page (SRP-6a) ----------
@@ -302,8 +318,9 @@ function bindVaultUI() {
   });
   $('#logout-btn').addEventListener('click', handleLogout);
   $('#clear-clipboard-btn').addEventListener('click', async () => {
-    await clearClipboard();
-    toast('Clipboard cleared.');
+    toast(await clearClipboard()
+      ? 'Clipboard overwritten. Windows clipboard history (Win+V) is not cleared.'
+      : 'Could not clear the clipboard. Copy something harmless instead.');
   });
 }
 
@@ -401,8 +418,11 @@ function entryCard(en) {
   copyBtn.className = 'btn small primary';
   copyBtn.textContent = 'Copy';
   copyBtn.addEventListener('click', async () => {
-    await copyText(en.password);
-    toast('Password copied. The clipboard will be cleared in ' + COPY_CLEAR_SECONDS + ' s.');
+    const ok = await copyText(en.password);
+    toast(ok
+      ? 'Password copied. Paste it only into a site or app you have checked. We will try to clear the clipboard in '
+        + COPY_CLEAR_SECONDS + ' s, but this is not guaranteed.'
+      : 'Copy failed: the browser refused to write to the clipboard.');
   });
   actions.appendChild(copyBtn);
 

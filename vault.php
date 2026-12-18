@@ -62,8 +62,9 @@ page_head('Vault', 'vault');
     <button id="clear-clipboard-btn" class="btn small">Clear clipboard</button>
   </div>
   <p class="hint">
-    "Copy" puts the password on the clipboard. The clipboard is cleared automatically after 60 seconds
-    or when the tab is closed. "Show" reveals the password for 10 seconds.
+    "Copy" puts the password on the clipboard. Paste it only into a site or app you have checked — the vault does not check the target.
+    After 60 seconds or when the tab is closed the app only tries to clear the clipboard; the browser may refuse,
+    and Windows clipboard history (Win+V) and sync are not cleared. "Show" reveals the password for 10 seconds.
     The assistant never presses "Show" — only "Copy", so the password never appears on screen.
   </p>
   <p class="muted">Free service, no ads. If it helps you, <a href="<?= h(DONATE_URL) ?>" target="_blank" rel="noopener">support the project</a> — it keeps the vault running.</p>

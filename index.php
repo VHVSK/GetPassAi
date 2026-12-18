@@ -87,7 +87,7 @@ page_head('GetPassAi — Free password vault your AI assistant can use without s
     <ul>
       <li>Passwords are encrypted in your browser (WebCrypto, AES-256-GCM) — the server stores only ciphertext: salt, IV and encrypted data.</li>
       <li>The encryption key is derived from your site password (PBKDF2-SHA256, 600,000 iterations) and lives only in the tab's sessionStorage.</li>
-      <li>The clipboard clears itself automatically after 60 seconds or when the tab is closed.</li>
+      <li>After 60 seconds or when the tab is closed, the app tries to clear the clipboard. This is not guaranteed and does not remove the password from Windows clipboard history (Win+V).</li>
       <li>No email anywhere: registration and entries need no email, and pseudonyms are allowed.</li>
       <li>Open source (AGPLv3) — anyone can read the code and check it.</li>
     </ul>

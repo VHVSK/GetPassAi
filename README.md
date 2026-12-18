@@ -79,8 +79,9 @@ The password travels only inside the device: browser → clipboard → app.
   working: in the list it is masked (••••••••), and there is only a
   "Copy" button. The "Show" button reveals the password for 10 seconds —
   only a human presses it, never the assistant.
-- **The clipboard clears itself** automatically after 60 seconds or when
-  the tab is closed. 60 seconds (not 15) is deliberate: the assistant
+- **The app tries to clear the clipboard** after 60 seconds or when
+  the tab is closed (see "Clipboard limits" below; this is not
+  guaranteed). 60 seconds (not 15) is deliberate: the assistant
   needs time to switch to the app tab and reach the password field.
   The time can be changed with the
   `COPY_CLEAR_SECONDS` constant in `assets/app.js`.
@@ -96,10 +97,19 @@ Honest limitations (important to understand):
 - **If you forget the site password, the entries cannot be recovered.**
   The server cannot reset the password and decrypt the data. Remember
   the password and save it in the browser.
-- After pasting the password into another app, the password stays
-  in the device clipboard until something else replaces it. After
-  pasting, copy something harmless there
-  (for example, the username) to overwrite the password in the clipboard.
+- **Clipboard limits.** GetPassAi does not choose the entry, does not
+  check where you paste, and cannot verify the target site or app — you
+  (or the assistant you authorize) must confirm that before pasting.
+  After you press Copy, the app only *attempts* to overwrite the current
+  clipboard with an empty string after 60 seconds or when the tab is
+  closed. Browsers may refuse that write (for example when the tab is not
+  focused), and the app cannot always detect it. If you copy something
+  else in the meantime, the timer will overwrite that too. Clearing the
+  current clipboard does not remove the password from Windows clipboard
+  history (Win+V) and does not undo any clipboard sync that has already
+  happened. Turn clipboard history and sync off, or clear the history
+  yourself, if that matters to you. After pasting, copy something
+  harmless (for example, the username) to overwrite the password.
 - The "Show" button exists for humans. If the password ever appears on
   screen in plain text while the assistant is taking screenshots, a
   screenshot will capture it. The assistant never presses this button.
@@ -156,14 +166,17 @@ README.md            — this file
 
 ## How to use it (assistant flow)
 
-1. The assistant opens the site in a browser (sign-in is filled in
-   from the browser) and finds the entry by service name
-   (for example, `Gmail`).
+1. You tell the assistant which service to use. The assistant (or you)
+   opens the site in a browser (sign-in is filled in from the browser)
+   and finds the entry by service name (for example, `Gmail`).
 2. It presses "Copy" — the password goes to the device clipboard.
-3. It switches to the app, clicks the password field and presses Ctrl+V.
-4. The clipboard clears itself after 60 seconds or when the tab is
-   closed. Additionally: after pasting, copy something harmless to
-   overwrite the password in the clipboard.
+3. Whoever pastes (the assistant, or you) first checks that the target
+   site or app is the right one — GetPassAi does not check this — then
+   clicks the password field and presses Ctrl+V.
+4. The app tries to clear the clipboard after 60 seconds or when the tab
+   is closed; this is not guaranteed and does not clear Windows clipboard
+   history. After pasting, copy something harmless to overwrite the
+   password in the clipboard.
 5. The assistant **never** presses "Show" and never opens the edit
    form — only "Copy".
 
